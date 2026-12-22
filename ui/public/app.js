@@ -6,7 +6,7 @@
  * no login gate here. See cmd/dashboard-server.js for the same note.
  */
 
-import { esc, toast, ws } from './dom.js'
+import { esc, icon, toast, ws } from './dom.js'
 import * as overview from './views/overview.js'
 import * as logs from './views/logs.js'
 import * as versions from './views/versions.js'
@@ -21,6 +21,46 @@ const view = document.getElementById('view')
 const pill = document.getElementById('status-pill')
 const tabs = Array.from(document.querySelectorAll('.menu-item'))
 const pageTitle = document.getElementById('page-title')
+const refreshBtn = document.getElementById('refresh')
+const refreshLabel = refreshBtn?.querySelector('.refresh-label')
+const lastUpdatedEl = document.getElementById('last-updated')
+const wsStatusEl = document.getElementById('ws-status')
+const wsReconnectBtn = document.getElementById('ws-reconnect')
+
+// 静态占位图标（侧栏 / 移动端导航 / 刷新）统一替换为线性 SVG，头像 <img> 保持原样。
+for (const node of document.querySelectorAll('[data-icon]')) {
+  node.innerHTML = icon(node.dataset.icon, 18)
+}
+
+/** 首屏/切页骨架屏：与 index.html 的首帧占位保持一致，避免出现整页转圈。 */
+const SKELETON_HTML = `
+  <div class="card skeleton-card" aria-hidden="true">
+    <div class="skel skel-title"></div>
+    <div class="skel-grid">
+      <div class="skel skel-box"></div>
+      <div class="skel skel-box"></div>
+      <div class="skel skel-box"></div>
+      <div class="skel skel-box"></div>
+      <div class="skel skel-box"></div>
+    </div>
+    <div class="skel skel-line"></div>
+    <div class="skel skel-line short"></div>
+  </div>`
+
+function setRefreshBusy(busy) {
+  if (!refreshBtn) return
+  refreshBtn.disabled = busy
+  refreshBtn.classList.toggle('is-loading', busy)
+  refreshBtn.setAttribute('aria-busy', String(busy))
+  if (refreshLabel) refreshLabel.textContent = busy ? '刷新中' : '刷新'
+}
+
+function setLastUpdated() {
+  if (!lastUpdatedEl) return
+  const now = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  lastUpdatedEl.textContent = `最后更新 ${pad(now.getHours())}:${pad(now.getMinutes())}`
+}
 
 /**
  * Should live updates repaint right now?
@@ -44,7 +84,7 @@ const sider = document.getElementById('sider')
 const siderToggle = document.getElementById('sider-toggle')
 const siderScrim = document.getElementById('sider-scrim')
 
-/* 窄屏（≤860px）侧栏是**常驻图标条**，不是滑出屏外的抽屉。
+/* 窄屏（≤900px）侧栏是**常驻图标条**，不是滑出屏外的抽屉。
    桌面端的「折叠」与窄屏的「图标条」是同一套几何（46px），但语义不同：
    桌面折叠由用户在 localStorage 里存偏好，窄屏是强制的 —— 竖屏上
    184px 宽的侧栏会把内容挤成一列碎块，所以不读那个偏好。
@@ -59,7 +99,7 @@ const siderScrim = document.getElementById('sider-scrim')
    互斥的连带好处：箭头方向也不用单独覆盖。图标条态命中桌面那条
    .sider.collapsed … rotate(180deg)（指向右，点它展开），展开态没有
    .collapsed 就走默认 0deg（指向左，点它收起），两边天然正确。 */
-const narrowQuery = window.matchMedia('(max-width: 860px)')
+const narrowQuery = window.matchMedia('(max-width: 900px)')
 const isNarrow = () => narrowQuery.matches
 
 function applySiderCollapsed(collapsed) {
@@ -83,14 +123,10 @@ function closeDrawer() {
 }
 
 /* 按当前视口把侧栏摆到正确形态。
-   窄屏：收回展开态即回到图标条（setDrawerOpen(false) 内部已摆好）。
-   桌面：清残留后读 localStorage 的偏好。 */
+   桌面端侧栏不需要折叠收纳（无小箭头），移动端改用底部导航胶囊；
+   这里只清理可能残留的展开态。 */
 function syncSiderMode() {
   setDrawerOpen(false)
-  if (isNarrow()) return
-  let saved = false
-  try { saved = localStorage.getItem('dsh-sider-collapsed') === '1' } catch {}
-  applySiderCollapsed(saved)
 }
 
 if (siderToggle) {
@@ -186,6 +222,7 @@ function applyPill(status) {
 // the usage timer in overview.js, which used to leak one 3s /api/usage poll per
 // missed cleanup: measured at 20-29 requests/second against a designed 1/3s).
 let renderQueue = Promise.resolve()
+let renderedTab = null
 function renderTab() {
   const next = renderQueue.then(runRenderTab, runRenderTab)
   renderQueue = next.catch(() => {})
@@ -196,16 +233,24 @@ async function runRenderTab() {
     try { fn() } catch { /* a failed cleanup must not block the next tab */ }
   }
   const module = VIEWS[state.tab] ?? overview
+  const tabChanged = state.tab !== renderedTab
   // 概览页用自适应无滚动条布局，其余页保留滚动。
   view.classList.toggle('overview-view', state.tab === 'overview')
   // 工作区页需要块级间距规则（见 app.css 的 .view.workspace-view）
   view.classList.toggle('workspace-view', state.tab === 'workspace')
-  view.innerHTML = '<div class="empty"><span class="spin">◌</span> 加载中…</div>'
+  // 首屏与切页用骨架屏；同一页的推送重渲保留旧内容直到新内容就绪，避免闪烁。
+  if (tabChanged) {
+    view.innerHTML = state.tab === 'overview'
+      ? SKELETON_HTML
+      : '<div class="empty"><span class="spin">◌</span> 加载中…</div>'
+  }
   try {
     await module.render(view, ctx)
   } catch (error) {
     view.innerHTML = `<div class="card"><p class="empty">${esc(error.message)}</p></div>`
   }
+  renderedTab = state.tab
+  setLastUpdated()
   for (const tab of tabs) {
     tab.setAttribute('aria-selected', String(tab.dataset.tab === state.tab))
   }
@@ -242,9 +287,17 @@ async function boot() {
   }
 }
 
-document.getElementById('refresh')?.addEventListener('click', () => {
-  renderTab()
-  toast('已刷新')
+refreshBtn?.addEventListener('click', async () => {
+  if (refreshBtn.disabled) return
+  setRefreshBusy(true)
+  try {
+    await renderTab()
+    toast('已刷新')
+  } catch (error) {
+    toast(error?.message ?? '刷新失败', 'error')
+  } finally {
+    setRefreshBusy(false)
+  }
 })
 
 // Real-time push channel: replaces the 15s poll with server-driven updates.
@@ -267,7 +320,7 @@ setInterval(() => {
  * 刷新「最近访问」卡的四行（时间/地址/IP/客户端），不重渲整页。
  *
  * 整页重渲会把概览页的定时器重建一遍，实测把 /api/usage 请求量抬到每秒多次。
- * 这里逐个改文本节点；卡片永远渲染这四行（无数据时为 `-`），所以每条 visit
+ * 这里逐个改文本节点；卡片永远渲染这四行（无数据时为 `—`），所以每条 visit
  * 推送都有元素可写。`title` 一并更新，否则省略号截断后看不到全文。
  */
 function applyVisit(event) {
@@ -275,10 +328,10 @@ function applyVisit(event) {
   const write = (selector, value) => {
     const cell = document.querySelector(selector)
     if (!cell) return
-    cell.textContent = value || '-'
+    cell.textContent = value || '—'
     // 值在 <code> 里时，title 挂在外层 .v 上。
     const holder = cell.closest('.v') || cell
-    holder.title = value || '-'
+    holder.title = value || '—'
   }
   write('[data-visit-ts]', overview.visitTimeText(event?.ts))
   write('[data-visit-path]', event?.path)
@@ -292,12 +345,9 @@ const closeWs = ws((event) => {
     applyPill(event)
     if (state.tab === 'overview') renderTab()
   } else if (event.type === 'usage') {
-    // dsh 进程树资源推送：直接写 5 列指标网格的 #m-cpu / #m-mem，与轮询渲染一致。
+    // dsh 进程树资源推送：写 CPU/内存指标与迷你进度条，与轮询渲染一致。
     if (state.tab === 'overview') {
-      const cpuEl = document.getElementById('m-cpu')
-      const memEl = document.getElementById('m-mem')
-      if (cpuEl) cpuEl.textContent = event.cpu ?? '-'
-      if (memEl) memEl.textContent = event.memory ?? '-'
+      overview.applyUsage(event)
     }
   } else if (event.type === 'visit') {
     applyVisit(event)
@@ -305,8 +355,13 @@ const closeWs = ws((event) => {
 }, (connected) => {
   const was = pushLive
   pushLive = connected
+  // 断线只在 Header 给一条轻量提示，不弹全屏错误；恢复后自动隐藏。
+  if (wsStatusEl) wsStatusEl.hidden = connected
   // 通道刚恢复时补一次全量：断线期间的状态变化只有 HTTP 能拿到。
   if (connected && !was && isPanelVisible()) renderTab()
+})
+wsReconnectBtn?.addEventListener('click', () => {
+  if (typeof closeWs.reconnect === 'function') closeWs.reconnect()
 })
 window.addEventListener('beforeunload', closeWs)
 

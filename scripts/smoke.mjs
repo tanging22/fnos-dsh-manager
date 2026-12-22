@@ -237,6 +237,8 @@ const panelEnv = {
   TRIM_PKGVAR: dataDir,
   MANAGED_APP_DIR: join(sandbox, 'app'),
   CONSOLE_UI: join(ROOT, 'ui'),
+  // 烟雾测试不应为验证 UI 去真实下载 pnpm；单元检查在 guard 子进程里用假目录覆盖。
+  DSH_SKIP_PNPM_PROVISION: '1',
   // MANIFEST is what `cmd/main` exports on a real box so the panel can read its
   // own version. The suite omitted it, which is precisely why the "panel reports
   // v0.0.0" bug survived: without it the panel fell back to the non-existent
@@ -554,6 +556,31 @@ try {
     typeof status.session?.token === 'boolean' && typeof status.session?.cookie === 'boolean',
     JSON.stringify(status.session))
   check('status has no secret in it', !JSON.stringify(status).includes(PASSWORD), 'password leaked into /api/status')
+  check('status carries the read-only overview contract fields',
+    typeof status.dshVersion === 'string'
+      && status.consolePort === STUB_PORT
+      && typeof status.installMode === 'string'
+      && 'rootDir' in status && 'homeDir' in status && 'managedDir' in status
+      && typeof status.dataDir === 'string'
+      && status.panelVersion === status.panel?.version
+      && status.gatewayPrefix === '/app/fnos-dsh-manager'
+      && 'launchUrl' in status
+      && typeof status.launchTokenCaptured === 'boolean'
+      && typeof status.dshAuthHeld === 'boolean'
+      && ['ok', 'degraded', 'unknown'].includes(status.health)
+      && typeof status.lastUpdated === 'string'
+      && 'startedAt' in status && 'uptimeSeconds' in status,
+    JSON.stringify({
+      dshVersion: status.dshVersion,
+      consolePort: status.consolePort,
+      installMode: status.installMode,
+      gatewayPrefix: status.gatewayPrefix,
+      health: status.health,
+    }))
+  const usageNow = await jsonOf(await call('/api/usage'))
+  check('usage exposes numeric fields for the mini progress bars',
+    ['cpu', 'memory', 'cpuPercent', 'memoryMB', 'memoryPercent'].every((key) => key in usageNow),
+    JSON.stringify(usageNow))
 
   /* --- logs -------------------------------------------------------------- */
   const logList = await jsonOf(await call('/api/logs/list'))
@@ -1028,7 +1055,7 @@ async function pythonBin() {
   check('the UI index is served', html.status === 200, `got ${html.status}`)
   const htmlBody = await html.text()
   check('UI uses relative asset paths (gateway prefix safe)',
-    htmlBody.includes('assets/app.js') && !htmlBody.includes('"/assets/'), 'absolute /assets/ path found')
+    htmlBody.includes('public/app.js') && !htmlBody.includes('"/public/'), 'absolute /assets/ path found')
 
   /* The shell must NOT carry `hidden`.
    *
@@ -1045,7 +1072,7 @@ async function pythonBin() {
     `#app still carries the hidden attribute: ${shellTag}`)
 
   // And the JS must not gate updates on that attribute either.
-  const appJsText = await (await fetch(`${base}/assets/app.js`)).text()
+  const appJsText = await (await fetch(`${base}/public/app.js`)).text()
   check('live updates do not depend on a hidden attribute',
     !/app\.hidden|\bapp\s*\.\s*hidden\b/.test(appJsText),
     'app.js still reads app.hidden — live updates would be silently dropped')
@@ -1063,7 +1090,7 @@ async function pythonBin() {
   check('the push channel is closed on unload',
     /addEventListener\('beforeunload',\s*closeWs\)/.test(appJsText),
     'app.js no longer wires beforeunload -> closeWs')
-  const script = await fetch(`${base}/assets/app.js`)
+  const script = await fetch(`${base}/public/app.js`)
   check('the UI bundle is served', script.status === 200, `got ${script.status}`)
 
   /* --- the usage poller must be cancelable from the moment it is created ---
@@ -1075,8 +1102,8 @@ async function pythonBin() {
    * the floor. Every miss leaked one 3s timer forever and /api/usage grew
    * exponentially — measured at 20-29 requests/second against a designed 1/3s.
    */
-  const overviewJs = await (await fetch(`${base}/assets/views/overview.js`)).text()
-  const domJsText = await (await fetch(`${base}/assets/dom.js`)).text()
+  const overviewJs = await (await fetch(`${base}/public/views/overview.js`)).text()
+  const domJsText = await (await fetch(`${base}/public/dom.js`)).text()
   const usageAnchor = overviewJs.indexOf('startUsageTimer(host, ctx)')
   check('the overview view creates its usage timer synchronously',
     usageAnchor !== -1, 'overview.js no longer calls startUsageTimer(host, ctx)')
@@ -1146,41 +1173,80 @@ async function pythonBin() {
     /indexOf\('\?'\)/.test(readFileSync(join(ROOT, 'cmd/dashboard-access.js'), 'utf8')),
     'dashboard-access.js keeps the query string — it can carry the dsh launch token')
 
-  /* --- overview bar layout ---------------------------------------------- */
-  /* The launch URL is a button now (click copies), the session-hold status
-   * moved into the same bar, and the URL has to ellipsis instead of wrapping —
-   * a wrapped button breaks the single-row layout the bar is built around. */
-  const appCss = await (await fetch(`${base}/assets/app.css`)).text()
-  check('the launch address is a click-to-copy control in the button bar',
-    /class="btn launch-btn"/.test(overviewJs) && /data-action="copy-launch"/.test(overviewJs),
-    'the launch address is not a click-to-copy control in the action bar')
-  check('the launch address truncates instead of wrapping the bar',
-    /\.launch-btn-v[\s\S]{0,400}text-overflow: ellipsis/.test(appCss),
-    'the launch address has no ellipsis — it will wrap the bar onto a second line')
-  check('the session-hold status sits in the action bar, before the launch address',
-    /bar-stat-k">Launch Token/.test(overviewJs)
-      && /bar-stat-k">dsh-auth/.test(overviewJs)
-      && overviewJs.indexOf('bar-stat-k">Launch Token') < overviewJs.indexOf('class="btn launch-btn"'),
-    'the session-hold indicators are not in the action bar, or come after the launch address')
+  /* --- overview layout: status dedupe, action hierarchy, launch rows ----- */
+  const appCss = await (await fetch(`${base}/public/styles.css`)).text()
+  check('the header pill is the only global status surface',
+    !/status-lamp|PHASE_BADGE|stateBadge/.test(overviewJs),
+    'overview.js still renders its own status lamp/state badge')
+  check('the running-state metric cell is replaced by health check',
+    /健康检查/.test(overviewJs) && !/metric-label">运行状态/.test(overviewJs),
+    'the overview still duplicates the running-state label')
+  check('manager version and dsh port each appear in exactly one place',
+    /class="tag">dsh <code>/.test(overviewJs)
+      && !/hero-footnote/.test(overviewJs)
+      && /class="k">监听端口/.test(overviewJs)
+      && !/class="k">端口</.test(overviewJs),
+    'version/port are still repeated between the hero card and panel info')
+  check('the launch address has copy and show/hide controls and is masked by default',
+    /class="btn btn-sm" data-action="copy-launch"/.test(overviewJs)
+      && /data-action="toggle-launch"/.test(overviewJs)
+      && /function maskLaunchUrl|export function maskLaunchUrl/.test(overviewJs)
+      && /let launchVisible = false/.test(overviewJs)
+      && /data-launch-value/.test(overviewJs),
+    'the launch address is missing masking or copy / visibility controls')
+  check('the launch address truncates instead of wrapping the row',
+    /\.launch-value[\s\S]{0,400}text-overflow: ellipsis/.test(appCss),
+    'the launch address has no ellipsis — it will wrap the row')
+  check('session status sits on its own row below the action buttons',
+    /class="action-bar"/.test(overviewJs)
+      && /class="status-row"/.test(overviewJs)
+      && overviewJs.indexOf('class="action-bar"') < overviewJs.indexOf('class="status-row"')
+      && overviewJs.indexOf('class="status-row"') < overviewJs.indexOf('class="launch-rows"')
+      && /\.status-row \{/.test(appCss),
+    'the session-hold indicators are still mixed into the action button row')
+  check('the launch address and gateway entry are labelled and copyable',
+    /本机入口/.test(overviewJs)
+      && /网关入口/.test(overviewJs)
+      && /data-action="copy-gateway"/.test(overviewJs)
+      && /已复制启动地址/.test(overviewJs)
+      && /已复制网关地址/.test(overviewJs),
+    'the local/gateway entries are not clearly separated or not copyable')
   /* The status items used to be bare text (no border, 4px 2px padding, baseline
    * aligned, 12px) sitting in a row of padded buttons — three different box
    * models on one line, which read as "pasted in from elsewhere". They must
    * share the button box model and signal state with a dot rather than by
    * colouring the text, so both labels keep the same baseline. */
-  check('the status items share the action bar box model instead of ad-hoc padding',
-    /\.bar-stat \{[\s\S]{0,400}?padding: 9px 16px[\s\S]{0,200}?border-radius: 10px[\s\S]{0,200}?background: var\(--panel-2\)/.test(appCss)
-      && /\.action-bar \.btn \{[\s\S]{0,120}?padding: 9px 16px[\s\S]{0,120}?border-radius: 10px/.test(appCss),
-    'bar-stat and .action-bar .btn use different box metrics — the row will look ragged')
-  check('status is shown by a dot, not by colouring the label text',
-    /\.bar-stat\.is-ok::before/.test(appCss) && /\.bar-stat\.is-bad::before/.test(appCss)
-      && /\.bar-stat-v \{ color: var\(--text\)/.test(appCss)
-      && !/bar-stat-v\.is-(ok|bad)/.test(appCss)
-      && /class="bar-stat \$\{status\.session\?\.token \? 'is-ok' : 'is-bad'\}"/.test(overviewJs),
-    'the state modifier belongs on .bar-stat (for the dot), not on the text span')
-  check('the launch address uses the same box metrics as the buttons',
-    /\.launch-btn \{[\s\S]{0,400}?padding: 9px 16px[\s\S]{0,200}?border-radius: 10px/.test(appCss)
-      && /\.launch-btn \{[\s\S]{0,400}?font-size: 13px/.test(appCss),
-    'the launch-address button is a different size from its neighbours')
+  check('status capsules use the iOS pill style',
+    /\.bar-stat \{[\s\S]{0,420}?border-radius: var\(--radius-pill\)[\s\S]{0,220}?background: var\(--green-tint\)/.test(appCss)
+      && /\.action-bar \.btn \{ min-height: 38px; padding: 0 16px; \}/.test(appCss),
+    'status capsules or action buttons do not use the iOS pill metrics')
+  check('status is shown by a capsule dot and tinted state',
+    /\.bar-stat::before \{/.test(appCss)
+      && /\.bar-stat\.is-ok \{[^}]*background: var\(--green-tint\)/.test(appCss)
+      && /\.bar-stat\.is-bad \{[^}]*color: var\(--warning\)/.test(appCss)
+      && /class="bar-stat \$\{tokenCaptured \? 'is-ok' : 'is-bad'\}"/.test(overviewJs),
+    'the status capsule is missing its dot/tint state')
+  check('the danger action is separated from the primary action group',
+    /\.action-danger \{/.test(appCss) && /\.action-primary \{/.test(appCss)
+      && /class="action-danger"/.test(overviewJs) && /class="action-primary"/.test(overviewJs),
+    'primary and danger actions are not grouped / separated')
+  check('stopping the service requires a second confirmation',
+    /停止 DeepSeek Harness？/.test(overviewJs)
+      && /停止后面板入口将不可用，正在运行的会话会被中断。/.test(overviewJs)
+      && /data-confirm="stop"/.test(overviewJs)
+      && /function openStopConfirm/.test(overviewJs)
+      && /document\.body\.appendChild\(overlay\)/.test(overviewJs),
+    'the stop action no longer opens a confirmation dialog')
+  check('panel info uses a two-column grid that collapses to one column',
+    /\.info-grid \{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/.test(appCss)
+      && /@media \(max-width: 1100px\)[\s\S]*?\.info-grid \{ grid-template-columns: 1fr; \}/.test(appCss),
+    'the panel info grid is missing its two-column / single-column rules')
+  check('path rows show 未配置 for empty values and expose a copy button',
+    /pathRow\('根目录'/.test(overviewJs) && /pathRow\('Home'/.test(overviewJs)
+      && /pathRow\('托管目录'/.test(overviewJs) && /pathRow\('数据目录'/.test(overviewJs)
+      && /未配置/.test(overviewJs) && /data-copy-path/.test(overviewJs)
+      && /已复制路径/.test(overviewJs),
+    'path fields are missing empty-state text or copy controls')
 
   /* The session-hold card is gone; its explanation moved into the two status
    * items' title attributes (hover). Nothing may drift back: an orphan variable
@@ -1204,7 +1270,7 @@ async function pythonBin() {
    * Derive the referenced set from the views instead of hardcoding it, so the
    * next variant someone types is caught the moment it goes missing. */
   const viewSources = ['overview', 'plugins', 'settings', 'versions', 'workspace']
-    .map((v) => readFileSync(join(ROOT, `ui/assets/views/${v}.js`), 'utf8')).join('\n')
+    .map((v) => readFileSync(join(ROOT, `ui/public/views/${v}.js`), 'utf8')).join('\n')
   const usedTagVariants = [...new Set([...viewSources.matchAll(/\btag-[a-z-]+/g)].map((m) => m[0]))]
   check('every tag variant used in a view actually has a rule',
     usedTagVariants.length > 0 && usedTagVariants.every((c) => new RegExp(`\\.${c} \\{`).test(appCss)),
@@ -1227,14 +1293,150 @@ async function pythonBin() {
       && /ctx\.onLeave\(\(\) => \{ cleanupUptime\(\) \}\)/.test(overviewJs),
     'the uptime ticker leaks — it is not drained through ctx.onLeave')
 
+  /* --- overview P1: live metrics, refresh state, WS banner, responsive --- */
+  check('uptime shows the start time and CPU/memory have mini meters',
+    /启动于 /.test(overviewJs) && /id="m-started"/.test(overviewJs)
+      && /id="m-cpu-bar"/.test(overviewJs) && /id="m-mem-bar"/.test(overviewJs)
+      && /function applyUsage|export function applyUsage/.test(overviewJs)
+      && /\.mini-meter \{/.test(appCss),
+    'the overview is missing start-time text or CPU/memory meter bars')
+  check('the refresh button has a loading state and the header shows last update time',
+    /id="last-updated"/.test(htmlBody) && /id="refresh"/.test(htmlBody)
+      && /setRefreshBusy/.test(appJsText) && /setLastUpdated/.test(appJsText)
+      && /最后更新 /.test(appJsText) && /refresh-label/.test(htmlBody)
+      && /\.refresh-btn\.is-loading/.test(appCss),
+    'refresh loading state or last-updated display is missing')
+  check('a websocket disconnect shows a lightweight header banner with reconnect',
+    /id="ws-status"/.test(htmlBody) && /实时更新已断开/.test(htmlBody)
+      && /id="ws-reconnect"/.test(htmlBody) && /wsStatusEl\.hidden = connected/.test(appJsText)
+      && /close\.reconnect =/.test(domJsText)
+      && /wsReconnectBtn/.test(appJsText),
+    'the header has no reconnect banner for a dropped push channel')
+  check('overview uses 5 equal metric columns / 2 equal info columns and collapses below 1100px',
+    /\.metric-grid \{[^}]*grid-template-columns: repeat\(5, minmax\(0, 1fr\)\)/.test(appCss)
+      && /@media \(max-width: 1100px\)[\s\S]*?\.metric-grid \{ grid-template-columns: 1fr; \}/.test(appCss)
+      && /\.info-grid \{[^}]*repeat\(2, minmax\(0, 1fr\)\)/.test(appCss)
+      && /@media \(max-width: 900px\)/.test(appCss)
+      && /max-width: 900px\)/.test(appJsText),
+    'responsive grid sizing or the narrow sidebar breakpoint does not match the requirement')
+  check('sidebar selected state is a glass pill with accent text and no indicator bar',
+    /\.menu-item\[aria-selected="true"\] \{[^}]*background: var\(--blue-tint\)[^}]*color: var\(--accent-blue\)/.test(appCss)
+      && !/\.menu-item\[aria-selected="true"\]::before/.test(appCss)
+      && /--glass-nav: rgba\(255, 255, 255, 0\.58\)/.test(appCss)
+      && /backdrop-filter: var\(--glass-blur\)/.test(appCss),
+    'sidebar active state or glass treatment does not match the new design')
+  check('the first paint uses a skeleton instead of a full-page spinner',
+    /skeleton-card/.test(htmlBody) && /SKELETON_HTML/.test(appJsText)
+      && /state\.tab === 'overview'[\s\S]{0,80}SKELETON_HTML/.test(appJsText),
+    'the shell replaced the first-paint skeleton with a spinner')
+
+  /* --- iOS / macOS Sequoia / visionOS redesign -------------------------- */
+  const pluginsViewJs = await (await fetch(`${base}/public/views/plugins.js`)).text()
+  const versionsViewJs = await (await fetch(`${base}/public/views/versions.js`)).text()
+  const logsViewJs = await (await fetch(`${base}/public/views/logs.js`)).text()
+  const settingsViewJs = await (await fetch(`${base}/public/views/settings.js`)).text()
+  const workspaceViewJs = await (await fetch(`${base}/public/views/workspace.js`)).text()
+  check('the UI defines the Liquid Glass light/dark design tokens',
+    /--bg-page: #F2F2F7;/.test(appCss)
+      && /--glass-nav: rgba\(255, 255, 255, 0\.58\);/.test(appCss)
+      && /--glass-toolbar: rgba\(255, 255, 255, 0\.64\);/.test(appCss)
+      && /--glass-border: rgba\(255, 255, 255, 0\.65\);/.test(appCss)
+      && /--glass-blur: blur\(32px\) saturate\(180%\);/.test(appCss)
+      && /--glass-shadow: 0 12px 40px rgba\(0, 0, 0, 0\.08\);/.test(appCss)
+      && /--glass-highlight: inset 0 1px 0 rgba\(255, 255, 255, 0\.85\)/.test(appCss)
+      && /--bg-card: rgba\(255, 255, 255, 0\.90\);/.test(appCss)
+      && /--accent-blue: #007AFF;/.test(appCss)
+      && /--radius-float: 28px;/.test(appCss)
+      && /--radius-card: 22px;/.test(appCss)
+      && /--radius-control: 14px;/.test(appCss)
+      && /@media \(prefers-color-scheme: dark\)[\s\S]*?--bg-page: #000000;/.test(appCss)
+      && /--glass-nav: rgba\(28, 28, 30, 0\.62\);/.test(appCss)
+      && /--glass-toolbar: rgba\(28, 28, 30, 0\.68\);/.test(appCss)
+      && /--glass-border: rgba\(255, 255, 255, 0\.16\);/.test(appCss)
+      && /--bg-card: #1C1C1E;/.test(appCss),
+    'the light/dark token set is incomplete')
+  const siderCss = /\.sider \{([^}]*)\}/.exec(appCss)?.[1] ?? ''
+  const topbarCss = /\.topbar \{([^}]*)\}/.exec(appCss)?.[1] ?? ''
+  const mainCss = /\.main \{([^}]*)\}/.exec(appCss)?.[1] ?? ''
+  check('the sidebar is a floating glass panel, not an edge-to-edge rail',
+    ['position: fixed', 'left: 12px', 'top: 12px', 'bottom: 12px', 'background: var(--glass-nav)',
+      '-webkit-backdrop-filter: var(--glass-blur)', 'backdrop-filter: var(--glass-blur)',
+      'border: 1px solid var(--glass-border)', 'border-radius: var(--radius-float)',
+      'box-shadow: var(--glass-shadow), var(--glass-highlight)'].every((part) => siderCss.includes(part)),
+    'sidebar floating/glass properties are incomplete')
+  check('the top toolbar is a sticky glass capsule',
+    ['position: sticky', 'top: 12px', 'height: 56px', 'background: var(--glass-toolbar)',
+      '-webkit-backdrop-filter: var(--glass-blur)', 'backdrop-filter: var(--glass-blur)',
+      'border: 1px solid var(--glass-border)', 'border-radius: var(--radius-float)'].every((part) => topbarCss.includes(part)),
+    'top toolbar sticky/glass properties are incomplete')
+  check('content scrolls under the floating toolbar with edge fade',
+    mainCss.includes('overflow-y: auto')
+      && /mask-image: linear-gradient\(to bottom, transparent 0, #000 8px/.test(appCss)
+      && /\.view \{[^}]*padding: 20px 28px 40px;/.test(appCss)
+      && /\.topbar \{[\s\S]*?margin: 12px auto 0;/.test(appCss),
+    'main scroll container, toolbar offset or edge mask is missing')
+  check('glass has a solid fallback when backdrop-filter is unsupported',
+    /@supports not \(backdrop-filter: blur\(1px\)\)/.test(appCss)
+      && /-webkit-backdrop-filter: var\(--glass-blur\);/.test(appCss)
+      && /\.sider,\s*\n\s*\.pill,/.test(appCss),
+    'the backdrop-filter fallback block is missing')
+  check('content cards stay opaque instead of becoming glass',
+    /\.card \{[\s\S]{0,240}?background: var\(--bg-card\)/.test(appCss)
+      && !/\.card \{[^}]*backdrop-filter/.test(appCss),
+    'content cards must not use backdrop-filter glass')
+  check('assets live under public/styles.css and public/app.js',
+    htmlBody.includes('public/styles.css') && htmlBody.includes('public/app.js')
+      && !htmlBody.includes('assets/app.css') && !htmlBody.includes('assets/app.js'),
+    'the static UI is not wired to the public asset layout')
+  check('cards use large radii, inset highlight and avoid the old blue title bar',
+    /\.card \{[\s\S]{0,260}?border-radius: var\(--radius-card\)[\s\S]{0,300}?var\(--shadow-inset-highlight\)/.test(appCss)
+      && /\.card h3::before \{ content: none; \}/.test(appCss)
+      && /\.card-icon \{[\s\S]{0,180}?background: var\(--blue-tint\)/.test(appCss),
+    'card styling or heading treatment does not match the new design')
+  check('boolean controls are iOS switches with accessible semantics',
+    /class="switch-input" role="switch"/.test(settingsViewJs)
+      && /class="switch-input" role="switch"/.test(logsViewJs)
+      && !/class="checkbox"/.test(settingsViewJs)
+      && !/class="checkbox"/.test(logsViewJs)
+      && /\.switch-input:checked \+ \.switch \{ background: var\(--success\); \}/.test(appCss)
+      && /\.switch::after \{/.test(appCss),
+    'settings/logs boolean controls are not iOS switches')
+  check('plugins and versions use inset lists instead of table headers',
+    !/<table/.test(pluginsViewJs) && !/<table/.test(versionsViewJs)
+      && /class="list-group/.test(pluginsViewJs) && /class="list-row/.test(pluginsViewJs)
+      && /class="list-group/.test(versionsViewJs) && /class="list-row/.test(versionsViewJs),
+    'plugins or versions still render a traditional table')
+  check('workspace top card is reduced to title, storage path and copy pill',
+    /workspace-head-card/.test(workspaceViewJs)
+      && /data-copy="\$\{esc\(workspaceFile\)\}"/.test(workspaceViewJs)
+      && /btn btn-sm/.test(workspaceViewJs)
+      && /class="btn btn-secondary" data-browse/.test(workspaceViewJs),
+    'workspace cards/buttons do not match the redesigned layout')
+  check('logs use a terminal card and render timestamp/boot/error highlights',
+    /background: #1C1C1E;/.test(appCss)
+      && /\.log-ts \{/.test(appCss) && /\.log-line\.log-boot/.test(appCss) && /\.log-line\.log-error/.test(appCss)
+      && /renderLog/.test(logsViewJs) && /out\.scrollTop = out\.scrollHeight/.test(logsViewJs)
+      && /class="logbar log-toolbar"/.test(logsViewJs),
+    'log terminal styling or highlighting is missing')
+  check('recent visit uses a 2x2 grid and custom scrollbars are defined',
+    /class="visit-grid"/.test(overviewJs)
+      && /\.visit-grid \{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/.test(appCss)
+      && /::-webkit-scrollbar \{/.test(appCss)
+      && /\.page-title \{[^}]*font-size: 28px/.test(appCss),
+    'recent-visit grid, scrollbar or page-title typography is missing')
+  check('interactive elements use a soft blue focus ring',
+    /\.btn:focus-visible \{ outline: none; box-shadow: 0 0 0 3px rgba\(0, 122, 255, 0\.22\); \}/.test(appCss)
+      && /\.menu-item:focus-visible \{[^}]*box-shadow: 0 0 0 3px rgba\(0, 122, 255, 0\.22\)/.test(appCss),
+    'focus-visible styling still falls back to a heavy browser outline')
+
   /* The file manager button. The previous revision called
    * `window.trimSdk.openFileManager(path)`, but the official SDK exports a
    * `TrimApp` class and the host injects no global at all — the name appears
    * zero times in @trimjs/web-app. So that path was permanently undefined and
    * the button could never do anything. Pin the official shape so it cannot
    * drift back to a global that does not exist. */
-  const workspaceJs = await (await fetch(`${base}/assets/views/workspace.js`)).text()
-  const vendorJs = await (await fetch(`${base}/assets/vendor/trim-web-app.js`)).text()
+  const workspaceJs = await (await fetch(`${base}/public/views/workspace.js`)).text()
+  const vendorJs = await (await fetch(`${base}/public/vendor/trim-web-app.js`)).text()
   check('the workspace view calls the official TrimApp class',
     /new TrimApp\(/.test(workspaceJs) && /app\.openFileManager\(path\)/.test(workspaceJs),
     'workspace.js does not use `new TrimApp().openFileManager(path)`')
@@ -1307,13 +1509,25 @@ async function pythonBin() {
     declared && versioned.panel.version === declared,
     `manifest says ${JSON.stringify(declared)}, API said ${JSON.stringify(versioned.panel.version)}`)
 
+  /* --- pnpm user-writable provisioning (v1.0.56) ------------------------ */
+  const dashboardJsText = readFileSync(join(ROOT, 'cmd', 'dashboard.js'), 'utf8')
+  const processJsText = readFileSync(join(ROOT, 'cmd', 'dashboard-process.js'), 'utf8')
+  const pnpmJsText = readFileSync(join(ROOT, 'cmd', 'dashboard-pnpm.js'), 'utf8')
+  check('the panel provisions pnpm in the background at boot',
+    /ensurePnpm\(\)/.test(dashboardJsText) && /DSH_SKIP_PNPM_PROVISION/.test(pnpmJsText),
+    'dashboard.js no longer calls ensurePnpm() at boot')
+  check('the supervised dsh gets a writable npm/pnpm prefix and PATH',
+    /applyPnpmEnv\(nodeDirEnv\(/.test(processJsText)
+      && /from '\.\/dashboard-pnpm\.js'/.test(processJsText),
+    'startDsh does not apply applyPnpmEnv to the dsh environment')
+
   /* --- WebSocket push channel --------------------------------------------
    *
    * These are the assertions whose absence let a fatal bug ship: the /ws
    * handshake used `crypto.createHash`, which throws on Node (the global
    * `crypto` is WebCrypto and has no createHash). Because the throw happened
    * inside the server's `upgrade` event with no try/catch, it killed the panel
-   * process — and `ui/assets/app.js` opens /ws unconditionally on load, so
+   * process — and `ui/public/app.js` opens /ws unconditionally on load, so
    * merely opening the panel killed it. `node --check` cannot see that (the
    * file is in SYNTAX_ONLY, and the code is syntactically valid), and no test
    * touched /ws, so CI stayed green.
@@ -1444,6 +1658,7 @@ async function pythonBin() {
   const guardScript = `
     process.env.DATA_DIR = ${JSON.stringify(guardDir)}
     process.env.DSH_HOME = ${JSON.stringify(join(guardDir, 'dsh_home'))}
+    delete process.env.PNPM_HOME
     const load = (p) => import(require('url').pathToFileURL(${JSON.stringify(ROOT)} + '/cmd/' + p).href)
     Promise.all([
       load('dashboard-plugins.js'),
@@ -1452,8 +1667,9 @@ async function pythonBin() {
       load('dashboard-session.js'),
       load('dashboard-server.js'),
       load('dashboard-logs.js'),
+      load('dashboard-pnpm.js'),
     ])
-      .then(([plugins, config, resources, session, server, logs]) => {
+      .then(([plugins, config, resources, session, server, logs, pnpm]) => {
         const out = {
           validName: plugins.isValidPackageName('dshmarket'),
           scopedName: plugins.isValidPackageName('@deepseek-ai/dsh'),
@@ -1647,7 +1863,23 @@ async function pythonBin() {
               fs.readFileSync(join(defaultHome, 'trusted_hosts.conf'), 'utf8').trim() === 'b.example.com' &&
               !fs.existsSync(join(versionHome, 'trusted_hosts.conf'))
             fs.unlinkSync(join(process.env.DATA_DIR, 'workspace.active'))
-            process.stdout.write(JSON.stringify(out))
+
+            // ---- pnpm 可写前缀与自动准备（v1.0.56）----
+            // 应用市场在 Node 安装目录写 pnpm 会 EACCES；这里验证 DSH 子进程
+            // 环境会被指向 home/.local，并且已有 pnpm 时 fast-path 不跑 npm。
+            const pnpmHome = join(process.env.DATA_DIR, 'pnpm-home')
+            const pnpmExe = join(pnpmHome, '.local', 'bin', process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm')
+            fs.mkdirSync(join(pnpmHome, '.local', 'bin'), { recursive: true })
+            fs.writeFileSync(pnpmExe, '#!/bin/sh\\necho 1.0.0\\n', { mode: 0o755 })
+            const pnpmEnv = pnpm.applyPnpmEnv({ PATH: '/usr/bin', HOME: pnpmHome }, pnpmHome)
+            out.pnpmEnvPrefix = pnpmEnv.npm_config_prefix === join(pnpmHome, '.local')
+            out.pnpmEnvHome = pnpmEnv.PNPM_HOME === join(pnpmHome, '.local', 'bin')
+            out.pnpmEnvPath = pnpmEnv.PATH.startsWith(join(pnpmHome, '.local', 'bin') + require('path').delimiter)
+            out.pnpmFoundFake = pnpm.findPnpm(pnpmHome, { PATH: '/usr/bin' }) === pnpmExe
+            return pnpm.ensurePnpm({ home: pnpmHome, skip: false }).then((provisioned) => {
+              out.pnpmEnsureFast = provisioned?.ok === true && provisioned?.already === true && provisioned?.path === pnpmExe
+              process.stdout.write(JSON.stringify(out))
+            })
           })
         })
       })
@@ -1708,6 +1940,13 @@ async function pythonBin() {
     guard.proxyConfDefaultsToActive === true, JSON.stringify(guard))
   check('trusted-host writes follow the fallback path',
     guard.trustedWriteFollowsFallback === true, JSON.stringify(guard))
+  check('dsh env keeps npm/pnpm writes inside the user home',
+    guard.pnpmEnvPrefix === true && guard.pnpmEnvHome === true && guard.pnpmEnvPath === true,
+    JSON.stringify({ prefix: guard.pnpmEnvPrefix, pnpmHome: guard.pnpmEnvHome, path: guard.pnpmEnvPath }))
+  check('pnpm lookup finds the user-local binary',
+    guard.pnpmFoundFake === true, JSON.stringify(guard))
+  check('pnpm provisioning fast-path skips npm when pnpm already exists',
+    guard.pnpmEnsureFast === true, JSON.stringify(guard))
   check('the launch token survives a panel restart (persisted to disk)',
     guard.tokenPersisted === true, JSON.stringify(guard))
   check('the browser cookie is passed through when the panel holds none',

@@ -16,6 +16,7 @@ import { StartUsageSampler } from './dashboard-usage.js'
 import { GetLastRunState, StatusRunning, StatusStarting } from './dashboard-state.js'
 import { applyPatches } from './dashboard-patches.js'
 import { rotatePanelLog } from './dashboard-logs.js'
+import { ensurePnpm } from './dashboard-pnpm.js'
 
 const PANEL_LOG = CONSOLE_LOG
 
@@ -56,6 +57,19 @@ async function main() {
   })
 
   log(`panel listening on http://${PANEL_HOST}:${CONSOLE_PORT}/ (dsh target port ${listenPort()}) at ${nowIso()}`)
+
+  // 插件市场首次点安装会尝试把 pnpm 装进 root 拥有的 Node 安装目录而报
+  // EACCES。后台把 pnpm 准备到 DSH home 下的可写目录（.local/bin），
+  // 失败只记日志、不阻塞面板启动。
+  ensurePnpm()
+    .then((result) => {
+      if (result?.provisioned) {
+        log(`pnpm ready at ${result.path}${result.version ? ` (${result.version})` : ''}`)
+      } else if (result && result.ok === false) {
+        log(`pnpm provisioning failed: ${result.error ?? 'unknown'}${result.detail ? ` — ${result.detail}` : ''}`)
+      }
+    })
+    .catch((error) => log(`pnpm provisioning error: ${error?.message ?? error}`))
 
   // Supervise dsh: a 1s watchdog adopts orphaned children and clears stale
   // "running" state when the process dies, so the panel never reports a

@@ -18,21 +18,24 @@ export async function render(host, ctx) {
   const selected = ctx.state.logFile || files[0]?.name || 'dsh.log'
 
   host.innerHTML = `
-    <div class="card">
-      <h3>日志</h3>
-      <div class="logbar">
-        <select id="file" style="max-width:280px"></select>
-        <select id="lines" style="max-width:110px">
+    <div class="card logs-card">
+      <div class="logbar log-toolbar">
+        <select id="file" class="select-pill"></select>
+        <select id="lines" class="select-pill lines-select">
           <option value="10" selected>10 行</option>
           <option value="50">50 行</option>
           <option value="100">100 行</option>
           <option value="200">200 行</option>
           <option value="500">500 行</option>
         </select>
-        <button class="btn" id="reload">刷新</button>
-        <button class="btn" id="export">导出</button>
-        <label class="checkbox"><input type="checkbox" id="follow"> 自动跟随 (5s)</label>
-        <span class="muted" id="meta"></span>
+        <button class="btn btn-sm" id="reload">刷新</button>
+        <button class="btn btn-sm" id="export">导出</button>
+        <label class="switch-row log-follow">
+          <span>自动跟随 (5s)</span>
+          <input type="checkbox" id="follow" class="switch-input" role="switch">
+          <span class="switch" aria-hidden="true"></span>
+        </label>
+        <span class="muted meta" id="meta"></span>
       </div>
       <pre class="log" id="out">加载中...</pre>
     </div>
@@ -46,6 +49,17 @@ export async function render(host, ctx) {
   const out = host.querySelector('#out')
   const meta = host.querySelector('#meta')
   let lastText = ''
+
+  const renderLog = (text) => text.split('\n').map((line) => {
+    let cls = 'log-line'
+    if (/\b(error|failed|fatal|exception)\b/i.test(line)) cls += ' log-error'
+    else if (/\bboot\b/i.test(line)) cls += ' log-boot'
+    const m = /^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?)(.*)$/.exec(line)
+    const content = m
+      ? `<span class="log-ts">${esc(m[1])}</span>${esc(m[2])}`
+      : esc(line)
+    return `<span class="${cls}">${content}</span>`
+  }).join('\n')
 
   const load = async () => {
     const name = host.querySelector('#file').value
@@ -62,7 +76,8 @@ export async function render(host, ctx) {
       // idle log must not cause a re-layout on every tick.
       if (text !== lastText) {
         lastText = text
-        out.textContent = text
+        out.innerHTML = renderLog(text)
+        out.scrollTop = out.scrollHeight
       }
       meta.textContent = `${data.file} - ${localTime(data.modifiedAt)}${data.truncated ? ' - 已截断' : ''}`
     } catch (error) {

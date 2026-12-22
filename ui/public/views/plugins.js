@@ -1,6 +1,6 @@
 /** Plugins: install / remove / enable bundles and toggle plugin rows. */
 
-import { api, esc, toast } from '../dom.js'
+import { api, esc, icon, toast } from '../dom.js'
 
 let poll = null
 
@@ -19,70 +19,76 @@ export async function render(host, ctx) {
 
   host.innerHTML = `
     <div class="card">
-      <h3>插件市场 (dshmarket)</h3>
-      <p class="muted">将官方 dsh 插件市场安装到受管 profile 中。
+      <div class="card-head">
+        <h3><span class="card-icon">${icon('plugins', 14)}</span>插件市场 (dshmarket)</h3>
+        ${market.installed ? `<span class="tag ${market.enabled ? 'tag-ok' : 'tag-muted'}">${market.enabled ? '已启用' : '已禁用'}</span>` : ''}
+      </div>
+      <p class="hint muted">将官方 dsh 插件市场安装到受管 profile 中。
         安装后，打开 dsh 并在「设置 → 插件市场」中浏览和添加插件。</p>
       <div class="btn-row">
         ${market.installed
           ? `<button class="btn btn-primary" id="market-update">更新 ${esc(market.package)}</button>
              <button class="btn btn-danger" id="market-remove">移除</button>
-             <span class="tag ${market.enabled ? 'tag-current' : ''}">${market.enabled ? '已启用' : '已禁用'}</span>`
+             `
           : `<button class="btn btn-primary" id="market-install">安装 ${esc(market.package)}</button>`}
       </div>
-      <p class="muted" id="job"></p>
+      <p class="hint muted" id="job"></p>
       <pre class="log log-sm" id="joblog" hidden></pre>
     </div>
 
     <div class="card">
-      <h3>已安装的插件包</h3>
-      <p class="muted">${esc(state.restartRequiredHint ?? '')}</p>
+      <div class="card-head">
+        <h3><span class="card-icon">${icon('box', 14)}</span>已安装的插件包</h3>
+      </div>
+      <p class="hint muted">${esc(state.restartRequiredHint ?? '')}</p>
       ${bundles.length ? `
-        <div class="scroll"><table class="data">
-          <thead><tr><th>包名</th><th>版本</th><th>状态</th><th></th></tr></thead>
-          <tbody>
+        <div class="list-group bundle-list">
             ${bundles.map((b) => `
-              <tr>
-                <td>${esc(b.name)}${b.isMarket ? ' <span class="tag tag-current">市场</span>' : ''}</td>
-                <td>${esc(b.version ?? '—')}</td>
-                <td>${b.installed
-                  ? `<span class="tag ${b.enabled ? 'tag-current' : ''}">${b.enabled ? '已启用' : '已禁用'}</span>`
-                  : '<span class="tag">未安装</span>'}</td>
-                <td>
+              <div class="list-row bundle-row">
+                <div class="list-main">
+                  <span class="list-title mono">${esc(b.name)}</span>
+                  ${b.isMarket ? '<span class="tag tag-current">市场</span>' : ''}
+                  <span class="list-meta mono">${esc(b.version ?? '—')}</span>
+                </div>
+                <div class="list-side">
                   ${b.installed
-                    ? `<button class="btn" data-toggle="${esc(b.name)}" data-enabled="${b.enabled ? '1' : '0'}">${b.enabled ? '禁用' : '启用'}</button>
-                       ${b.removable ? `<button class="btn btn-danger" data-remove="${esc(b.name)}">移除</button>` : ''}`
+                    ? `<span class="tag ${b.enabled ? 'tag-ok' : 'tag-muted'}">${b.enabled ? '已启用' : '已禁用'}</span>`
+                    : '<span class="tag tag-muted">未安装</span>'}
+                  ${b.installed
+                    ? `<button class="btn btn-sm btn-secondary" data-toggle="${esc(b.name)}" data-enabled="${b.enabled ? '1' : '0'}">${b.enabled ? '禁用' : '启用'}</button>
+                       ${b.removable ? `<button class="btn btn-sm btn-danger" data-remove="${esc(b.name)}">移除</button>` : ''}`
                     : ''}
-                </td>
-              </tr>`).join('')}
-          </tbody>
-        </table></div>` : '<p class="empty">未安装任何插件。在下方添加，或安装插件市场。</p>'}
+                </div>
+              </div>`).join('')}
+        </div>` : '<p class="empty">未安装任何插件。在下方添加，或安装插件市场。</p>'}
     </div>
 
     <div class="card">
-      <h3>安装插件</h3>
-      <div class="logbar">
-        <input type="text" id="spec" placeholder="包名，如 dshmarket 或 @scope/name" style="flex:1">
+      <div class="card-head"><h3><span class="card-icon">${icon('download', 14)}</span>安装插件</h3></div>
+      <div class="inline-form">
+        <input type="text" id="spec" class="input-pill" placeholder="包名，如 dshmarket 或 @scope/name">
         <button class="btn" id="inspect">检查</button>
         <button class="btn btn-primary" id="install">安装</button>
       </div>
-      <p class="muted" id="inspect-result"></p>
+      <p class="hint muted" id="inspect-result"></p>
     </div>
 
     ${pluginRows.length ? `
     <div class="card">
-      <h3>插件条目 (patch 覆盖)</h3>
-      <div class="scroll"><table class="data">
-        <thead><tr><th>ID</th><th>模块</th><th>状态</th><th></th></tr></thead>
-        <tbody>
+      <div class="card-head"><h3><span class="card-icon">${icon('plugins', 14)}</span>插件条目 (patch 覆盖)</h3></div>
+      <div class="list-group">
           ${pluginRows.map((row) => `
-            <tr>
-              <td>${esc(row.id)}</td>
-              <td>${esc(row.name || '—')}</td>
-              <td><span class="tag ${row.disabled ? '' : 'tag-current'}">${row.disabled ? '已禁用' : '已启用'}</span></td>
-              <td><button class="btn" data-row="${esc(row.id)}" data-rowname="${esc(row.name)}" data-rowdisabled="${row.disabled ? '1' : '0'}">${row.disabled ? '启用' : '禁用'}</button></td>
-            </tr>`).join('')}
-        </tbody>
-      </table></div>
+            <div class="list-row">
+              <div class="list-main">
+                <span class="list-title mono">${esc(row.id)}</span>
+                <span class="list-meta">${esc(row.name || '—')}</span>
+              </div>
+              <div class="list-side">
+                <span class="tag ${row.disabled ? 'tag-muted' : 'tag-ok'}">${row.disabled ? '已禁用' : '已启用'}</span>
+                <button class="btn btn-sm btn-secondary" data-row="${esc(row.id)}" data-rowname="${esc(row.name)}" data-rowdisabled="${row.disabled ? '1' : '0'}">${row.disabled ? '启用' : '禁用'}</button>
+              </div>
+            </div>`).join('')}
+      </div>
     </div>` : ''}
   `
 

@@ -3,7 +3,7 @@
  * 文件管理器）、复制路径与只读浏览目录。对齐 Go 版 Workspace.vue。
  */
 
-import { api, esc, toast, bytes, localTime, timeAgo, url } from '../dom.js'
+import { api, esc, icon, middleElide, toast, bytes, localTime, timeAgo, url } from '../dom.js'
 
 /**
  * 官方 SDK 只加载一次；加载失败一律解析成 null，不让 import 错误冒泡成崩溃。
@@ -105,7 +105,7 @@ export async function render(host, ctx) {
   try {
     data = await api('/api/workspace')
   } catch (error) {
-    host.innerHTML = `<div class="card"><h3><span class="card-icon">📁</span>工作区</h3><p class="empty">${esc(error.message)}</p></div>`
+    host.innerHTML = `<div class="card"><h3><span class="card-icon">${icon('folder', 14)}</span>工作区</h3><p class="empty">${esc(error.message)}</p></div>`
     return
   }
 
@@ -132,27 +132,35 @@ export async function render(host, ctx) {
           <h3>${esc(title)}</h3>
           <span class="tag">${sessions} 会话</span>
         </div>
-        <div class="row"><span class="k">路径</span><span class="v"><code>${esc(path || '—')}</code></span></div>
-        <div class="row"><span class="k">工作区 ID</span><span class="v muted">${esc(item.workspaceId || '—')}</span></div>
+        <div class="row"><span class="k">路径</span><span class="v path-v"><code class="path-text" title="${esc(path || '—')}">${esc(path ? middleElide(path, 52) : '—')}</code></span></div>
+        <div class="row"><span class="k">工作区 ID</span><span class="v mono muted" title="${esc(item.workspaceId || '—')}">${esc(item.workspaceId ? middleElide(item.workspaceId, 30) : '—')}</span></div>
         <div class="row"><span class="k">更新</span><span class="v">${item.updatedAt ? timeAgo(item.updatedAt) : '—'}</span></div>
         <div class="row"><span class="k">创建</span><span class="v">${item.createdAt ? localTime(item.createdAt) : '—'}</span></div>
         <div class="btn-row">
           ${path ? `<button class="btn btn-primary" data-open="${esc(path)}" title="调 fnOS 文件管理器打开这个目录">打开文件夹</button>` : ''}
-          ${path ? `<button class="btn" data-browse="${esc(path)}">浏览目录</button>` : ''}
-          ${path ? `<button class="btn btn-ghost" data-copy="${esc(path)}">复制路径</button>` : ''}
+          ${path ? `<button class="btn btn-secondary" data-browse="${esc(path)}">浏览目录</button>` : ''}
+          ${path ? `<button class="btn" data-copy="${esc(path)}">复制路径</button>` : ''}
         </div>
       </div>
     `
   }).join('')
 
+  const workspaceFile = home ? `${home}/storages/workspace.json` : ''
   host.innerHTML = `
-    <div class="card">
+    <div class="card workspace-head-card">
       <div class="card-head">
-        <h3><span class="card-icon">📁</span>工作区</h3>
-        ${items.length ? `<span class="badge badge-idle">共 ${items.length} 个</span>` : ''}
+        <h3><span class="card-icon">${icon('folder', 14)}</span>工作区</h3>
+        ${items.length ? `<span class="tag">共 ${items.length} 个</span>` : ''}
       </div>
-      <p class="muted">dsh 的会话与工作文件目录。下面列出 workspace.json 里登记的工作区。</p>
-      ${home ? `<p class="muted">存储：<code>${esc(home)}/storages/workspace.json</code></p>` : ''}
+      <div class="row">
+        <span class="k">存储路径</span>
+        <span class="v path-v">
+          ${workspaceFile
+            ? `<code class="path-text" title="${esc(workspaceFile)}">${esc(middleElide(workspaceFile, 56))}</code>
+               <button class="btn btn-sm" data-copy="${esc(workspaceFile)}" title="复制完整路径">复制</button>`
+            : '<span class="muted">未配置</span>'}
+        </span>
+      </div>
     </div>
 
     ${items.length
@@ -225,7 +233,7 @@ async function renderBrowse(box, path) {
 
   const rows = (data.children ?? []).map((c) => `
     <tr>
-      <td>${c.directory ? '📁' : '📄'}</td>
+      <td>${c.directory ? icon('folder', 16) : icon('file', 16)}</td>
       <td>${c.directory
         ? `<a class="browse-link" data-path="${esc(c.path)}">${esc(c.name)}/</a>`
         : `<code>${esc(c.name)}</code>`}</td>
@@ -237,10 +245,10 @@ async function renderBrowse(box, path) {
   box.innerHTML = `
     <div class="card">
       <div class="card-head">
-        <h3><span class="card-icon">🗂️</span>浏览目录</h3>
-        ${data.parent ? `<button class="btn btn-ghost" data-parent="${esc(data.parent)}">↑ 上级</button>` : ''}
+        <h3><span class="card-icon">${icon('folder', 14)}</span>浏览目录</h3>
+        ${data.parent ? `<button class="btn btn-secondary btn-sm" data-parent="${esc(data.parent)}">${icon('arrowUp', 14)} 上级</button>` : ''}
       </div>
-      <p class="muted"><code>${esc(data.path)}</code></p>
+      <p class="muted path-line"><code title="${esc(data.path)}">${esc(middleElide(data.path, 72))}</code></p>
       <div class="scroll"><table class="data">
         <thead><tr><th></th><th>名称</th><th class="num">大小</th><th>修改时间</th></tr></thead>
         <tbody>${rows || '<tr><td colspan="4" class="empty">空目录</td></tr>'}</tbody>

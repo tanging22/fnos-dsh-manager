@@ -5,7 +5,7 @@
  * auth card here.
  */
 
-import { api, esc, toast } from '../dom.js'
+import { api, esc, middleElide, toast } from '../dom.js'
 
 export async function render(host, ctx) {
   let data
@@ -21,16 +21,24 @@ export async function render(host, ctx) {
       <h3>网络</h3>
       <label class="field">
         <span>可信主机（逗号分隔）</span>
-        <input id="trusted" value="${esc((data.trustedHosts ?? []).join(', '))}" placeholder="dsh.example.com">
+        <input type="text" id="trusted" value="${esc((data.trustedHosts ?? []).join(', '))}" placeholder="dsh.example.com">
       </label>
       <p class="muted">dsh 始终只听 <code>127.0.0.1:3080</code>（它自己的原生默认值，只信任本机）。局域网访问一律走面板的反代入口：<code>:28001</code> 的 <code>/p/</code>，以及 <code>:28000</code> 的直连口（自动带 token，无需手输）。切换 dsh 版本不需要改任何配置。</p>
-      <label class="checkbox"><input type="checkbox" id="proxy-enabled" ${data.proxyEnabled !== false ? 'checked' : ''}> 通过面板代理提供 dsh (/p/)</label>
+      <label class="switch-row">
+        <span>通过面板代理提供 dsh (/p/)</span>
+        <input type="checkbox" id="proxy-enabled" class="switch-input" role="switch" ${data.proxyEnabled !== false ? 'checked' : ''}>
+        <span class="switch" aria-hidden="true"></span>
+      </label>
       <div class="btn-row"><button class="btn btn-primary" id="save-net">保存网络设置</button></div>
     </div>
 
     <div class="card">
       <h3>访问来源</h3>
-      <label class="checkbox"><input type="checkbox" id="access-trust" ${data.access?.trustProxyHeaders !== false ? 'checked' : ''}> 信任 X-Forwarded-For</label>
+      <label class="switch-row">
+        <span>信任 X-Forwarded-For</span>
+        <input type="checkbox" id="access-trust" class="switch-input" role="switch" ${data.access?.trustProxyHeaders !== false ? 'checked' : ''}>
+        <span class="switch" aria-hidden="true"></span>
+      </label>
       <p class="muted">主页只展示最近一次访问者 IP；开启后以来源代理头为准，关闭则以直连 socket 地址为准。</p>
       <div class="btn-row"><button class="btn btn-primary" id="save-access">保存访问设置</button></div>
     </div>
@@ -43,11 +51,11 @@ export async function render(host, ctx) {
       </label>
       <label class="field">
         <span>npm 仓库</span>
-        <input id="registry" value="${esc(data.install?.npmRegistry || 'https://registry.npmjs.org')}">
+        <input type="text" id="registry" value="${esc(data.install?.npmRegistry || 'https://registry.npmjs.org')}">
       </label>
       <label class="field">
         <span>安装代理（可选）</span>
-        <input id="install-proxy" value="${esc(data.install?.proxy || '')}" placeholder="http://127.0.0.1:7890">
+        <input type="text" id="install-proxy" value="${esc(data.install?.proxy || '')}" placeholder="http://127.0.0.1:7890">
       </label>
       <div class="btn-row"><button class="btn btn-primary" id="save-versions">保存版本设置</button></div>
     </div>
@@ -57,14 +65,14 @@ export async function render(host, ctx) {
       <p class="muted">检测 node / npm / git 是否就绪。「一键修复」能真正做的：当 npm 在别的 node 目录或 PATH 里能找到、但没和当前 node 放一起时，自动建软链让面板稳定命中 npm；node 本身缺失或 git 缺失需重装套件（fnOS 装 nodejs_v22 依赖时自动补齐）。</p>
       <div id="env"></div>
       <div class="btn-row">
-        <button class="btn" id="env-check">检测环境</button>
+        <button class="btn btn-secondary" id="env-check">检测环境</button>
         <button class="btn btn-primary" id="env-install">一键修复环境</button>
       </div>
     </div>
 
     <div class="card">
       <h3>诊断</h3>
-      <div class="btn-row"><button class="btn" id="diagnose">运行检查</button></div>
+      <div class="btn-row"><button class="btn btn-secondary" id="diagnose">运行检查</button></div>
       <div id="diag"></div>
     </div>
   `
@@ -114,18 +122,19 @@ export async function render(host, ctx) {
     try {
       const report = await api('/api/diagnostics')
       const rows = (report.checks ?? []).map((c) => `
-        <tr>
-          <td>${esc(c.label ?? c.name ?? '-')}</td>
-          <td><span class="tag tag-${c.status === 'pass' ? 'current' : c.status === 'fail' ? 'danger' : 'muted'}">${esc(c.status)}</span></td>
-          <td class="muted">${esc(c.detail ?? '')}${c.fix ? `<br><span class="muted">→ ${esc(c.fix)}</span>` : ''}</td>
-        </tr>`).join('')
+        <div class="list-row diag-row">
+          <div class="list-main">
+            <span class="list-title">${esc(c.label ?? c.name ?? '-')}</span>
+            <span class="list-meta">${esc(c.detail ?? '')}${c.fix ? `<br>→ ${esc(c.fix)}` : ''}</span>
+          </div>
+          <div class="list-side"><span class="tag tag-${c.status === 'pass' ? 'ok' : c.status === 'fail' ? 'fail' : 'warn'}">${esc(c.status === 'pass' ? '就绪' : c.status === 'fail' ? '异常' : '警告')}</span></div>
+        </div>`).join('')
       const failed = (report.checks ?? []).filter((c) => c.status === 'fail').length
       box.innerHTML = `
         ${failed ? `<p class="alert-box alert-warn">${failed} 项检查未通过。</p>` : ''}
-        <div class="scroll"><table class="data">
-          <thead><tr><th>检查项</th><th>结果</th><th>详情</th></tr></thead>
-          <tbody>${rows || '<tr><td colspan="3" class="empty">无检查结果</td></tr>'}</tbody>
-        </table></div>`
+        <div class="list-group diag-list">
+          ${rows || '<p class="empty">无检查结果</p>'}
+        </div>`
     } catch (error) {
       box.innerHTML = `<p class="empty">${esc(error.message)}</p>`
     }
@@ -136,19 +145,21 @@ export async function render(host, ctx) {
     const row = (label, tool) => {
       const ok = tool?.present
       const badge = ok
-        ? '<span class="tag tag-current">就绪</span>'
-        : '<span class="tag tag-danger">缺失</span>'
+        ? '<span class="tag tag-ok">就绪</span>'
+        : '<span class="tag tag-fail">缺失</span>'
+      const toolPath = tool?.path ? `<code class="env-path" title="${esc(tool.path)}">${esc(middleElide(tool.path, 42))}</code>` : '<span class="muted">—</span>'
+      const version = tool?.version ? `<span class="tag">${esc(tool.version)}</span>` : ''
       const err = !ok && tool?.error ? `<span class="muted"> — ${esc(tool.error)}</span>` : ''
-      return `<div class="row"><span class="k">${label}</span><span class="v">${badge} ${esc(tool?.path || '-')} ${tool?.version ? `<span class="muted">${esc(tool.version)}</span>` : ''}${err}</span></div>`
+      return `<div class="row"><span class="k">${label}</span><span class="v env-v">${badge}${toolPath}${version}${err}</span></div>`
     }
     box.innerHTML = `
       ${row('node', state.node)}
       ${row('npm', state.npm)}
       ${row('git', state.git)}
       ${(state.nodes ?? []).length ? `
-        <div class="row"><span class="k">可用 node 版本</span><span class="v">${state.nodes.map((n) => `<span class="tag ${n.bin === state.bestNode ? 'tag-current' : ''}">${esc(n.version)}${n.bin === state.bestNode ? ' (启动 dsh)' : ''}</span>`).join(' ')}</span></div>
+        <div class="row"><span class="k">可用 node 版本</span><span class="v env-v">${state.nodes.map((n) => `<span class="tag ${n.bin === state.bestNode ? 'tag-ok' : ''}">${esc(n.version)}${n.bin === state.bestNode ? ' (启动 dsh)' : ''}</span>`).join(' ')}</span></div>
       ` : ''}
-      ${state.needsFix ? '<p class="muted" style="margin-top:8px">检测到缺失项，可点击「一键安装环境」。</p>' : ''}
+      ${state.needsFix ? '<p class="hint muted">检测到缺失项，可点击「一键安装环境」。</p>' : ''}
     `
   }
 

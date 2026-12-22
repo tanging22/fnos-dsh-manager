@@ -26,18 +26,18 @@ const SYNTAX_ONLY = new Set([
   'cmd/dashboard-server.js',
   // Browser bundles: they touch `window` at module scope and have no meaning
   // in Node. dom.js runs inside the panel's iframe, not here.
-  'ui/assets/app.js',
-  'ui/assets/dom.js',
-  'ui/assets/views/logs.js',
-  'ui/assets/views/overview.js',
-  'ui/assets/views/plugins.js',
-  'ui/assets/views/settings.js',
-  'ui/assets/views/versions.js',
-  'ui/assets/views/workspace.js',
+  'ui/public/app.js',
+  'ui/public/dom.js',
+  'ui/public/views/logs.js',
+  'ui/public/views/overview.js',
+  'ui/public/views/plugins.js',
+  'ui/public/views/settings.js',
+  'ui/public/views/versions.js',
+  'ui/public/views/workspace.js',
   // Vendored third-party browser bundle (@trimjs/web-app@0.5.0 dist/index.js,
   // unmodified). It reads `window` at module scope by design, so only its
   // syntax is checked here — its behaviour is the host SDK's, not ours.
-  'ui/assets/vendor/trim-web-app.js',
+  'ui/public/vendor/trim-web-app.js',
   // This script: importing it would re-run the whole gate, recursively.
   'scripts/check.mjs',
 ])

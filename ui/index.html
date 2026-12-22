@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!--
   Asset URLs are relative on purpose. fnOS serves this app through its unified
-  gateway at /app/fnos-dsh-manager/, where an absolute /assets/... would escape the
+  gateway at /app/fnos-dsh-manager/, where an absolute /public/... would escape the
   prefix and 404. Relative URLs resolve correctly both behind that prefix and
   when the panel is opened directly on :28001. See dom.js for the same rule
   applied to API calls.
@@ -13,7 +13,7 @@
 <meta name="robots" content="noindex, nofollow">
 <title>DSH 管理器</title>
 <link rel="icon" href="assets/icon.png" type="image/png">
-<link rel="stylesheet" href="assets/app.css">
+<link rel="stylesheet" href="public/styles.css">
 </head>
 <body>
 <!--
@@ -33,12 +33,9 @@
 <div id="app" class="shell">
   <!-- 左侧边栏：品牌卡 + 主导航 + 底部分隔 + 设置菜单（对齐 Go 版 App.vue 的 NLayoutSider） -->
   <aside class="sider" id="sider">
-    <button id="sider-toggle" class="sider-toggle" type="button" title="折叠/展开侧栏" aria-label="折叠或展开侧栏">
-      <span class="toggle-chevron">❮</span>
-    </button>
     <div class="sider-top">
       <div class="brand-card">
-        <img class="brand-mark" src="assets/icon.png" alt="" width="32" height="32">
+        <img class="brand-mark" src="assets/icon.png" alt="" width="38" height="38">
         <div class="brand-text">
           <div class="brand-row">
             <strong>DeepSeek</strong>
@@ -54,17 +51,17 @@
         title 提供折叠态的悬浮提示。
       -->
       <nav class="menu" role="tablist">
-        <button class="menu-item" role="tab" data-tab="overview" aria-selected="true" title="概览"><span class="mi-box" aria-hidden="true">📊</span><span class="mi-label">概览</span></button>
-        <button class="menu-item" role="tab" data-tab="workspace" aria-selected="false" title="工作区"><span class="mi-box" aria-hidden="true">📁</span><span class="mi-label">工作区</span></button>
-        <button class="menu-item" role="tab" data-tab="plugins" aria-selected="false" title="插件管理"><span class="mi-box" aria-hidden="true">🧩</span><span class="mi-label">插件管理</span></button>
-        <button class="menu-item" role="tab" data-tab="versions" aria-selected="false" title="版本"><span class="mi-box" aria-hidden="true">🔄</span><span class="mi-label">版本</span></button>
-        <button class="menu-item" role="tab" data-tab="logs" aria-selected="false" title="运行日志"><span class="mi-box" aria-hidden="true">📄</span><span class="mi-label">运行日志</span></button>
+        <button class="menu-item" role="tab" data-tab="overview" aria-selected="true" title="概览"><span class="mi-box" aria-hidden="true" data-icon="home"></span><span class="mi-label">概览</span></button>
+        <button class="menu-item" role="tab" data-tab="workspace" aria-selected="false" title="工作区"><span class="mi-box" aria-hidden="true" data-icon="folder"></span><span class="mi-label">工作区</span></button>
+        <button class="menu-item" role="tab" data-tab="plugins" aria-selected="false" title="插件管理"><span class="mi-box" aria-hidden="true" data-icon="plugins"></span><span class="mi-label">插件管理</span></button>
+        <button class="menu-item" role="tab" data-tab="versions" aria-selected="false" title="版本"><span class="mi-box" aria-hidden="true" data-icon="versions"></span><span class="mi-label">版本</span></button>
+        <button class="menu-item" role="tab" data-tab="logs" aria-selected="false" title="运行日志"><span class="mi-box" aria-hidden="true" data-icon="logs"></span><span class="mi-label">运行日志</span></button>
       </nav>
     </div>
 
     <div class="sider-bottom">
       <nav class="menu" role="tablist">
-        <button class="menu-item" role="tab" data-tab="settings" aria-selected="false" title="应用设置"><span class="mi-box" aria-hidden="true">⚙️</span><span class="mi-label">应用设置</span></button>
+        <button class="menu-item" role="tab" data-tab="settings" aria-selected="false" title="应用设置"><span class="mi-box" aria-hidden="true" data-icon="settings"></span><span class="mi-label">应用设置</span></button>
       </nav>
     </div>
   </aside>
@@ -85,8 +82,16 @@
     <header class="topbar">
       <h1 id="page-title" class="page-title">概览</h1>
       <div class="topbar-right">
+        <span id="ws-status" class="ws-status" hidden>
+          <span class="ws-dot" aria-hidden="true"></span>
+          <span>实时更新已断开</span>
+          <button id="ws-reconnect" class="link-btn" type="button">重连</button>
+        </span>
         <span id="status-pill" class="pill pill-idle">…</span>
-        <button id="refresh" class="btn" type="button">刷新</button>
+        <span id="last-updated" class="last-updated muted" aria-live="polite"></span>
+        <button id="refresh" class="btn refresh-btn" type="button" title="刷新当前页面">
+          <span class="refresh-icon" aria-hidden="true" data-icon="refresh"></span><span class="refresh-label">刷新</span>
+        </button>
       </div>
     </header>
 
@@ -122,9 +127,33 @@
   </div>
 </div>
 
+<!-- 移动端导航：独立主页圆钮 + 其他页面胶囊组 + 独立头像式设置钮 -->
+<nav class="mobile-dock" aria-label="移动端导航">
+  <button class="dock-item menu-item" data-tab="overview" role="tab" aria-selected="true" title="概览" aria-label="概览">
+    <span class="mi-box" aria-hidden="true" data-icon="home"></span>
+  </button>
+  <div class="dock-pill" role="tablist" aria-label="其他页面">
+    <button class="dock-item menu-item" data-tab="workspace" role="tab" aria-selected="false" title="工作区" aria-label="工作区">
+      <span class="mi-box" aria-hidden="true" data-icon="folder"></span>
+    </button>
+    <button class="dock-item menu-item" data-tab="plugins" role="tab" aria-selected="false" title="插件管理" aria-label="插件管理">
+      <span class="mi-box" aria-hidden="true" data-icon="plugins"></span>
+    </button>
+    <button class="dock-item menu-item" data-tab="versions" role="tab" aria-selected="false" title="版本" aria-label="版本">
+      <span class="mi-box" aria-hidden="true" data-icon="versions"></span>
+    </button>
+    <button class="dock-item menu-item" data-tab="logs" role="tab" aria-selected="false" title="运行日志" aria-label="运行日志">
+      <span class="mi-box" aria-hidden="true" data-icon="logs"></span>
+    </button>
+  </div>
+  <button class="dock-item menu-item dock-avatar-btn" data-tab="settings" role="tab" aria-selected="false" title="应用设置" aria-label="应用设置">
+    <img class="dock-avatar" src="assets/icon.png" alt="">
+  </button>
+</nav>
+
 <div id="toast-host" class="toast-host" aria-live="polite"></div>
 
-<script type="module" src="assets/app.js"></script>
+<script type="module" src="public/app.js"></script>
 <noscript><p class="noscript">此控制台需要启用 JavaScript。</p></noscript>
 </body>
 </html>

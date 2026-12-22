@@ -1,6 +1,6 @@
 /** Versions: what is installed, what npm offers, and which one is pinned. */
 
-import { api, esc, bytes, localTime, toast } from '../dom.js'
+import { api, esc, icon, bytes, localTime, toast } from '../dom.js'
 
 let poll = null
 
@@ -18,37 +18,42 @@ export async function render(host, ctx) {
 
   host.innerHTML = `
     <div class="card">
-      <h3>已安装</h3>
+      <div class="card-head">
+        <h3><span class="card-icon">${icon('versions', 14)}</span>已安装</h3>
+        ${installed.length ? `<span class="tag">共 ${installed.length} 个</span>` : ''}
+      </div>
       ${installed.length ? `
-        <div class="scroll"><table class="data">
-          <thead><tr><th>版本</th><th>安装时间</th><th class="num">大小</th><th></th></tr></thead>
-          <tbody>
+        <div class="list-group version-list">
             ${installed.map((v) => `
-              <tr>
-                <td>${esc(v.version)} ${v.current ? '<span class="tag tag-current">当前</span>' : ''}</td>
-                <td>${localTime(v.installedAt)}</td>
-                <td class="num">${bytes(v.sizeBytes)}</td>
-                <td class="actions">
-                  <button class="btn" data-switch="${esc(v.version)}" ${v.current ? 'disabled' : ''}>使用</button>
-                  <button class="btn btn-danger" data-remove="${esc(v.version)}" ${v.current || installed.length <= 1 ? 'disabled' : ''}>删除</button>
-                </td>
-              </tr>`).join('')}
-          </tbody>
-        </table></div>` : '<p class="empty">尚未安装任何版本 - 从下方选择一个版本。</p>'}
-      <div class="btn-row">
+              <div class="list-row version-row">
+                <div class="list-main">
+                  <span class="list-title mono">${esc(v.version)}</span>
+                  ${v.current ? '<span class="tag tag-current">当前</span>' : ''}
+                </div>
+                <div class="list-meta-wrap">
+                  <span class="list-meta">${localTime(v.installedAt)}</span>
+                  <span class="list-meta">${bytes(v.sizeBytes)}</span>
+                </div>
+                <div class="list-side">
+                  <button class="btn btn-sm btn-secondary" data-switch="${esc(v.version)}" ${v.current ? 'disabled' : ''}>使用</button>
+                  <button class="btn btn-sm btn-danger" data-remove="${esc(v.version)}" ${v.current || installed.length <= 1 ? 'disabled' : ''}>删除</button>
+                </div>
+              </div>`).join('')}
+        </div>` : '<p class="empty">尚未安装任何版本 - 从下方选择一个版本。</p>'}
+      <div class="card-footer">
         <button class="btn btn-danger" id="prune">清理旧版本</button>
       </div>
     </div>
 
     <div class="card">
-      <h3>从仓库安装</h3>
-      <div class="logbar">
-        <select id="pick" style="max-width:220px"></select>
+      <div class="card-head"><h3><span class="card-icon">${icon('download', 14)}</span>从仓库安装</h3></div>
+      <div class="inline-form">
+        <select id="pick" class="select-pill"></select>
         <button class="btn btn-primary" id="install">安装</button>
         <button class="btn" id="refresh-list">刷新列表</button>
-        <span class="muted" id="reg"></span>
       </div>
-      <p class="muted" id="job"></p>
+      <p class="hint muted" id="reg"></p>
+      <p class="hint muted" id="job"></p>
       <pre class="log log-sm" id="joblog" hidden></pre>
     </div>
   `

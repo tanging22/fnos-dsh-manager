@@ -53,6 +53,7 @@ import { setTargetPidResolver } from './dashboard-usage.js'
 import { CaptureLaunchToken, SetCurrentLaunchToken, sessionHoldState } from './dashboard-session.js'
 import { applyPatches } from './dashboard-patches.js'
 import { createChildLogGuard, rotateChildLog } from './dashboard-logs.js'
+import { applyPnpmEnv, pnpmBinDir } from './dashboard-pnpm.js'
 
 export const PID_FILE = join(DATA_DIR, 'dsh.pid')
 export const DSH_LOG = join(DATA_DIR, 'dsh.log')
@@ -780,7 +781,11 @@ export async function startDsh() {
   // shell 靠 PATH 找 `node` 却找不到 → `Failed to spawn lifecycle script ...
   // No such file or directory (os error 2)`。面板 spawn npm 时已经用 nodeDirEnv
   // 补过 PATH，这里 spawn dsh 也必须补，否则带 postinstall 的插件永远装不上。
-  const env = nodeDirEnv({
+  // pnpm 安装位置：插件市场（dshmarket）在 Node 安装目录写入 pnpm 会 EACCES，
+  // 这里把 npm 全局前缀/PNPM_HOME 指到 DSH 自己可写的 home/.local，并把它放到
+  // PATH 最前。没有预装 pnpm 时，市场会自动 npm install -g pnpm 到这里成功。
+  try { mkdirSync(pnpmBinDir(home), { recursive: true }) } catch { /* best-effort */ }
+  const env = applyPnpmEnv(nodeDirEnv({
     ...process.env,
     HOME: home,
     DSH_HOME: home,
@@ -801,7 +806,7 @@ export async function startDsh() {
     // CI=true 让 dsh 不要尝试任何交互式 TTY 探测。
     CI: 'true',
     DSH_AGENTS_HOME: join(home, 'agents'),
-  })
+  }), home)
   // fd 提到 try 外面：spawn() 同步抛出时（ENOENT/EACCES/EMFILE）catch 分支
   // 必须能关掉它。此前 catch 分支漏了 closeSync，正是本模块专门修过的 fd
   // 泄漏（见下方 'exit' 处理里的注释）在同一个函数里的遗漏路径。

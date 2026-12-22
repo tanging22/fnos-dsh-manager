@@ -11,13 +11,14 @@
  *  - CPU 是两次采样的差值：`deltaProc / deltaSys * 100`，且
  *    进程重启 / 时钟回跳 / 跨度 > 3s 时重置样本，防异常突刺；结果钳位 [0,100]。
  *  - 无订阅者时彻底挂起（0 CPU 唤醒），有订阅者才 1s 采样一次。
- *  - 缓存最近一帧 + 广播（值变化或 5s 心跳保底才推，避免刷屏）。
+ *  - 缓存最近一帧 + 广播（值变化或 3s 心跳保底才推，避免刷屏）。
  */
 
 import { readFileSync } from 'node:fs'
+import { totalmem } from 'node:os'
 
 /** 最近一帧采样结果（缓存，供 /api/usage 秒回）。 */
-const cache = { cpu: '-', memory: '-' }
+const cache = { cpu: '-', memory: '-', cpuPercent: null, memoryMB: null, memoryPercent: null }
 
 /** 订阅者集合。 */
 const subscribers = new Set()
@@ -31,6 +32,8 @@ let lastSampleAt = 0
 /** 心跳去重（Go: `broadcastUsageIfChanged`）。 */
 let lastSentCpu = null
 let lastSentMem = null
+let lastSentCpuPercent = null
+let lastSentMemoryPercent = null
 let lastSentAt = 0
 
 // ---------------------------------------------------------------------------
@@ -113,19 +116,44 @@ function formatMemory(rssKb) {
 }
 
 /**
+ * dsh 进程树常驻内存占整机内存的百分比（0-100，留一位小数）。
+ * 只用于前端迷你进度条，读不到整机内存时返回 null（前端不画条）。
+ */
+export function memorySharePercent(rssKb) {
+  if (!Number.isFinite(rssKb) || rssKb <= 0) return null
+  const total = totalmem()
+  if (!Number.isFinite(total) || total <= 0) return null
+  const pct = (rssKb * 1024 / total) * 100
+  return Number(Math.max(0, Math.min(100, pct)).toFixed(1))
+}
+
+/** 统一的一帧 usage 形状：字符串字段供旧 UI，数值字段供进度条与图表。 */
+function usageFrame(fields = {}) {
+  return {
+    cpu: fields.cpu ?? '-',
+    memory: fields.memory ?? '-',
+    cpuPercent: fields.cpuPercent ?? null,
+    memoryMB: fields.memoryMB ?? null,
+    memoryPercent: fields.memoryPercent ?? null,
+  }
+}
+
+/**
  * 计算 dsh 进程树的 CPU 百分比与内存。返回 `{ cpu, memory }` 字符串。
  * Go: `calculateDshUsage`。
  */
 function calculateDshUsage(pid) {
-  if (pid <= 0 || process.platform !== 'linux') return { cpu: '-', memory: '-' }
+  if (pid <= 0 || process.platform !== 'linux') return usageFrame()
 
   const { ticks, rssKb } = getDshTreeStats(pid)
-  if (ticks === 0 && rssKb === 0) return { cpu: '-', memory: '-' }
+  if (ticks === 0 && rssKb === 0) return usageFrame()
 
   const memStr = formatMemory(rssKb)
+  const memoryMB = Number((rssKb / 1024).toFixed(1))
+  const memoryPercent = memorySharePercent(rssKb)
 
   const sysTotal = readSystemTotalJiffies()
-  if (sysTotal === 0) return { cpu: '-', memory: memStr }
+  if (sysTotal === 0) return usageFrame({ memory: memStr, memoryMB, memoryPercent })
 
   const now = Date.now()
 
@@ -135,7 +163,7 @@ function calculateDshUsage(pid) {
     lastTicks = ticks
     lastSysTotal = sysTotal
     lastSampleAt = now
-    return { cpu: '0.0%', memory: memStr }
+    return usageFrame({ cpu: '0.0%', cpuPercent: 0, memory: memStr, memoryMB, memoryPercent })
   }
 
   const deltaSys = sysTotal - lastSysTotal
@@ -145,12 +173,20 @@ function calculateDshUsage(pid) {
   lastSysTotal = sysTotal
   lastSampleAt = now
 
-  if (deltaSys === 0 || deltaProc === 0) return { cpu: '0.0%', memory: memStr }
+  if (deltaSys === 0 || deltaProc === 0) {
+    return usageFrame({ cpu: '0.0%', cpuPercent: 0, memory: memStr, memoryMB, memoryPercent })
+  }
 
   let pct = (deltaProc / deltaSys) * 100
   if (pct < 0) pct = 0
   else if (pct > 100) pct = 100
-  return { cpu: `${pct.toFixed(1)}%`, memory: memStr }
+  return usageFrame({
+    cpu: `${pct.toFixed(1)}%`,
+    cpuPercent: Number(pct.toFixed(1)),
+    memory: memStr,
+    memoryMB,
+    memoryPercent,
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -170,36 +206,44 @@ export function setTargetPidResolver(fn) {
 
 function sampleOnce() {
   if (process.platform !== 'linux') {
-    updateAndBroadcast('-', '-')
+    updateAndBroadcast(usageFrame())
     return
   }
   const pid = resolveTargetPid()
   if (pid <= 0) {
-    updateAndBroadcast('-', '-')
+    updateAndBroadcast(usageFrame())
     return
   }
-  const { cpu, memory } = calculateDshUsage(pid)
-  updateAndBroadcast(cpu, memory)
+  updateAndBroadcast(calculateDshUsage(pid))
 }
 
-function updateAndBroadcast(cpu, memory) {
-  cache.cpu = cpu
-  cache.memory = memory
-  broadcastIfChanged(cpu, memory)
+function updateAndBroadcast(frame) {
+  cache.cpu = frame.cpu
+  cache.memory = frame.memory
+  cache.cpuPercent = frame.cpuPercent
+  cache.memoryMB = frame.memoryMB
+  cache.memoryPercent = frame.memoryPercent
+  broadcastIfChanged(frame)
 }
 
-function broadcastIfChanged(cpu, memory) {
+function broadcastIfChanged(frame) {
   const now = Date.now()
-  const changed = cpu !== lastSentCpu || memory !== lastSentMem
-  const heartbeatDue = now - lastSentAt >= 5000
+  const changed = frame.cpu !== lastSentCpu
+    || frame.memory !== lastSentMem
+    || frame.cpuPercent !== lastSentCpuPercent
+    || frame.memoryPercent !== lastSentMemoryPercent
+  // 概览页指标要求约每 3 秒收到一帧推送（值变化时则立即推送）。
+  const heartbeatDue = now - lastSentAt >= 3000
   if (!changed && !heartbeatDue) return
 
-  lastSentCpu = cpu
-  lastSentMem = memory
+  lastSentCpu = frame.cpu
+  lastSentMem = frame.memory
+  lastSentCpuPercent = frame.cpuPercent
+  lastSentMemoryPercent = frame.memoryPercent
   lastSentAt = now
 
   for (const fn of subscribers) {
-    try { fn({ cpu, memory }) } catch {}
+    try { fn({ ...frame }) } catch {}
   }
 }
 
@@ -214,7 +258,7 @@ export function SubscribeUsage(fn) {
     // 立即采样建立基准并推首帧
     sampleOnce()
   } else {
-    try { fn({ cpu: cache.cpu, memory: cache.memory }) } catch {}
+    try { fn(GetCachedUsage()) } catch {}
   }
   return () => {
     subscribers.delete(fn)
@@ -231,5 +275,5 @@ export function StartUsageSampler() {
 
 /** 最近一帧缓存（供 /api/usage 秒回，无需等下一 tick）。 */
 export function GetCachedUsage() {
-  return { cpu: cache.cpu, memory: cache.memory }
+  return { ...cache }
 }

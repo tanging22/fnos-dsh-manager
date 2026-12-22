@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { join, normalize, extname, sep } from 'node:path'
 
-import { cleanLine, lanAddresses, nowIso } from './dashboard-utils.js'
+import { CONSOLE_APP_NAME, cleanLine, lanAddresses, nowIso } from './dashboard-utils.js'
 import {
   CONSOLE_PORT,
   DATA_DIR,
@@ -431,40 +431,75 @@ function settingsView() {
   }
 }
 
+/**
+ * Read-only overview payload shared by `GET /api/status` and the `/ws`
+ * `status` push event, so both surfaces describe the same machine state.
+ *
+ * Only derived/read-only fields are added here; authentication, trust checks
+ * and gateway forwarding remain untouched.
+ */
+async function buildStatusPayload() {
+  const status = await dshStatus()
+  const snap = stateSnapshot()
+  const panelVersion = manifestInfo().version
+  const dshVersion = currentVersion() || status.installedVersion || ''
+  const hold = sessionHoldState()
+  const proxy = loadConfig().proxy ?? {}
+  const prefix = proxy.enabled === false ? '' : (proxy.pathPrefix || '/p')
+  const session = {
+    ...hold,
+    entry: hold.url ? stripLoopbackLocation(hold.url, prefix) : '',
+  }
+  // `ok` when the health probe answered on a running instance, `degraded` for
+  // a running-but-unreachable instance, `unknown` for stopped/transitional
+  // states where a probe result has no meaning yet.
+  const health = snap.status === 'running'
+    ? (status.healthy ? 'ok' : 'degraded')
+    : 'unknown'
+
+  return {
+    ...status,
+    // 显式状态机相位（五态）+ 完整快照，覆盖 dshStatus 里的简化字段。
+    phase: snap.status,
+    state: snap,
+    panel: {
+      version: panelVersion,
+      port: CONSOLE_PORT,
+      dataDir: DATA_DIR,
+      pidFile: PID_FILE,
+      logFile: DSH_LOG,
+      uiProxy: proxy.enabled !== false,
+      proxyUrl: proxyUrl(),
+    },
+    version: dshVersion,
+    time: nowIso(),
+    recentVisit: lastVisitor(),
+    session,
+
+    // Read-only overview aliases. Existing field names above are kept for
+    // compatibility; these give the overview API a stable, explicit contract.
+    startedAt: snap.startedAt || 0,
+    uptimeSeconds: Math.round((snap.uptime || 0) / 1000),
+    dshVersion,
+    consolePort: status.port,
+    installMode: status.mode,
+    rootDir: status.dshRoot || '',
+    homeDir: status.home || '',
+    managedDir: status.managedAppDir || '',
+    dataDir: DATA_DIR,
+    panelVersion,
+    gatewayPrefix: `/app/${CONSOLE_APP_NAME}`,
+    launchUrl: session.url || '',
+    launchTokenCaptured: Boolean(session.token),
+    dshAuthHeld: Boolean(session.cookie),
+    health,
+    lastUpdated: nowIso(),
+  }
+}
+
 const routes = {
   'GET /api/status': async (request, response) => {
-    const status = await dshStatus()
-    json(response, 200, {
-      ...status,
-      // 显式状态机相位（五态）+ 完整快照，覆盖 dshStatus 里的简化字段。
-      phase: stateSnapshot().status,
-      state: stateSnapshot(),
-      panel: {
-        version: manifestInfo().version,
-        port: CONSOLE_PORT,
-        dataDir: DATA_DIR,
-        pidFile: PID_FILE,
-        logFile: DSH_LOG,
-        uiProxy: loadConfig().proxy?.enabled !== false,
-        proxyUrl: proxyUrl(),
-      },
-      version: currentVersion(),
-      time: nowIso(),
-      recentVisit: lastVisitor(),
-      // 会话代持状态：cookie=false 而 dsh 在跑 = 反代没有凭据，前端 WS 会在
-      // 60 秒后超时。暴露出来让首页能直接告警，不用翻日志。
-      //
-      // `url` 是 dsh 自己打印的那条地址（回环 + token），只能看/复制——照着点
-      // 会连到浏览器自己那台机器上。`entry` 是同一条地址去掉回环主机、换上面板
-      // 代理前缀后的路径，在当前面板域名下可直接打开（浏览器凭 token 换到自己
-      // 的 30 天 Cookie，不再完全依赖面板代持）。
-      session: (() => {
-        const hold = sessionHoldState()
-        const proxy = loadConfig().proxy ?? {}
-        const prefix = proxy.enabled === false ? '' : (proxy.pathPrefix || '/p')
-        return { ...hold, entry: hold.url ? stripLoopbackLocation(hold.url, prefix) : '' }
-      })(),
-    })
+    json(response, 200, await buildStatusPayload())
   },
 
   'GET /api/logs': async (request, response) => {
@@ -1535,9 +1570,9 @@ export function createConsoleServer() {
     SubscribeState(() => {
       if (wsClients.size === 0) return
       // A rejecting dshStatus() must not become an unhandled rejection here.
-      dshStatus()
-        .then((status) => {
-          broadcast({ type: 'status', ...status, phase: stateSnapshot().status, state: stateSnapshot() })
+      buildStatusPayload()
+        .then((payload) => {
+          broadcast({ type: 'status', ...payload })
         })
         .catch((error) => console.log(`[ws] status push failed: ${error?.message ?? error}`))
     })
